@@ -14,9 +14,9 @@
 #include <memory>
 
 namespace {
-struct Item { QString path; quint64 size=0; QByteArray hash, nonce, tag, data; };
-struct Pack { bool patch=false; QList<Item> items; };
-constexpr quint32 Version=1;
+struct Item { QString path; quint64 size=0; QByteArray hash, nonce, tag, data, encrypted; };
+struct Pack { bool patch=false; QByteArray baseHash; QList<Item> items; };
+constexpr quint32 Version=2;
 QByteArray digest(const QByteArray& b) { return QCryptographicHash::hash(b,QCryptographicHash::Sha256); }
 bool validKey(const QByteArray& k) { return k.size()==32; }
 bool crypt(bool encrypt,const QByteArray& input,const QByteArray& key,QByteArray& output,QByteArray& nonce,QByteArray& tag) {
@@ -38,18 +38,20 @@ bool crypt(bool encrypt,const QByteArray& input,const QByteArray& key,QByteArray
     if(encrypt) { tag.resize(16); if(EVP_CIPHER_CTX_ctrl(ctx.get(),EVP_CTRL_GCM_GET_TAG,16,tag.data())!=1) return false; }
     return true;
 }
-bool writePack(const QString& path,const Pack& p,const QByteArray& key) {
+bool writePack(const QString& path,const Pack& p,const QByteArray& key,int compressionLevel=19) {
     if(!validKey(key)) return false;
     QSaveFile f(path); if(!f.open(QIODevice::WriteOnly)) return false;
     QDataStream s(&f); s.setVersion(QDataStream::Qt_6_0); s.setByteOrder(QDataStream::LittleEndian);
-    s.writeRawData("XEDP",4); s<<Version<<quint32(p.patch?1:0)<<quint32(p.items.size());
+    s.writeRawData("XEDP",4); s<<Version<<quint32(p.patch?1:0)<<quint32(p.items.size())<<p.baseHash;
     for(const auto& item:p.items) {
-        QByteArray compressed(ZSTD_compressBound(item.data.size()),Qt::Uninitialized);
-        size_t z=ZSTD_compress(compressed.data(),compressed.size(),item.data.constData(),item.data.size(),19);
-        if(ZSTD_isError(z)) return false;
-        compressed.resize(z);
-        QByteArray nonce,tag,encrypted;
-        if(!crypt(true,compressed,key,encrypted,nonce,tag)) return false;
+        QByteArray nonce=item.nonce,tag=item.tag,encrypted=item.encrypted;
+        if(encrypted.isEmpty()) {
+            QByteArray compressed(ZSTD_compressBound(item.data.size()),Qt::Uninitialized);
+            size_t z=ZSTD_compress(compressed.data(),compressed.size(),item.data.constData(),item.data.size(),qBound(1,compressionLevel,22));
+            if(ZSTD_isError(z)) return false;
+            compressed.resize(z);
+            if(!crypt(true,compressed,key,encrypted,nonce,tag)) return false;
+        }
         s<<item.path<<quint64(item.data.size())<<item.hash<<nonce<<tag<<encrypted;
         if(s.status()!=QDataStream::Ok) return false;
     }
@@ -62,15 +64,15 @@ bool readPack(const QString& path,const QByteArray& key,Pack& p,QString* error=n
     QFile f(path); if(!f.open(QIODevice::ReadOnly)) return fail("Cannot open package: "+f.errorString());
     QDataStream s(&f); s.setVersion(QDataStream::Qt_6_0); s.setByteOrder(QDataStream::LittleEndian);
     char magic[4]; if(s.readRawData(magic,4)!=4||QByteArray(magic,4)!="XEDP") return fail("Invalid XEDP signature.");
-    quint32 version=0,flags=0,count=0; s>>version>>flags>>count;
-    if(version!=Version||count>1000000) return fail("Unsupported or corrupt XEDP package.");
-    p.patch=(flags&1)!=0; p.items.clear();
+    quint32 version=0,flags=0,count=0; s>>version>>flags>>count>>p.baseHash;
+    if(version!=Version||count>1000000||s.status()!=QDataStream::Ok) return fail("Unsupported or corrupt XEDP package.");
+    p.patch=(flags&1)!=0; if(p.patch&&p.baseHash.size()!=32) return fail("Patch has no valid base-package fingerprint."); p.items.clear();
     QSet<QString> paths;
     for(quint32 i=0;i<count;i++) {
         Item x; QByteArray encrypted;
         s>>x.path>>x.size>>x.hash>>x.nonce>>x.tag>>encrypted;
-        if(s.status()!=QDataStream::Ok||x.path.isEmpty()||paths.contains(x.path)||x.nonce.size()!=12||x.tag.size()!=16) return fail("Corrupt package entry.");
-        paths.insert(x.path);
+        QString clean=normalized(x.path); if(s.status()!=QDataStream::Ok||x.path.isEmpty()||QDir::isAbsolutePath(clean)||clean==".."||clean.startsWith("../")||clean.contains("/../")||paths.contains(clean)||x.nonce.size()!=12||x.tag.size()!=16) return fail("Corrupt or unsafe package entry.");
+        paths.insert(clean); x.path=clean; x.encrypted=encrypted;
         QByteArray compressed;
         if(!crypt(false,encrypted,key,compressed,x.nonce,x.tag)) return fail("Authentication failed. Wrong key or damaged package.");
         if(x.size>quint64(std::numeric_limits<int>::max())) return fail("Asset exceeds supported in-memory size.");
@@ -86,33 +88,37 @@ XEDP::Result fail(QString e){return {false,std::move(e)};}
 XEDP::Result ok(){return {true,{}};}
 }
 namespace XEDP {
-Key keyFromHex(const QString& hex) { return QByteArray::fromHex(hex.toLatin1()); }
-Result create(const QString& output,const QStringList& files,const Key& key,int) {
+Key keyFromHex(const QString& hex) { if(hex.size()!=64) return {}; for(QChar c:hex) if(!c.isDigit()&&(c.toLower()<'a'||c.toLower()>'f')) return {}; return QByteArray::fromHex(hex.toLatin1()); }
+Result create(const QString& output,const QStringList& files,const Key& key,int compressionLevel) {
     if(!validKey(key)) return fail("Key must contain 64 hexadecimal characters.");
-    Pack p;
+    Pack p; QSet<QString> names;
     for(const QString& path:files) {
         QFile f(path); if(!f.open(QIODevice::ReadOnly)) return fail("Cannot read: "+path);
-        Item x; x.path=QFileInfo(path).fileName(); x.data=f.readAll(); x.size=x.data.size(); x.hash=digest(x.data); p.items.push_back(std::move(x));
+        Item x; x.path=QFileInfo(path).fileName(); if(names.contains(x.path)) return fail("Duplicate asset filename: "+x.path); names.insert(x.path); x.data=f.readAll(); x.size=x.data.size(); x.hash=digest(x.data); p.items.push_back(std::move(x));
     }
-    return writePack(output,p,key)?ok():fail("Failed to write package.");
+    return writePack(output,p,key,compressionLevel)?ok():fail("Failed to write package.");
 }
-Result createPatch(const QString& basePack,const QString& directory,const QString& patchOutput,const Key& key,int) {
-    Pack base; QString error; if(!readPack(basePack,key,base,&error)) return fail(error);
+Result createPatch(const QString& basePack,const QString& directory,const QString& patchOutput,const Key& key,int compressionLevel) {
+    Pack base; QString error; if(!readPack(basePack,key,base,&error)) return fail(error); if(base.patch) return fail("A patch cannot be used as the base package.");
+    QFile baseFile(basePack); if(!baseFile.open(QIODevice::ReadOnly)) return fail("Cannot fingerprint base package.");
+    QByteArray baseHash=digest(baseFile.readAll());
     QMap<QString,QByteArray> old; for(const auto& x:base.items) old.insert(x.path,x.hash);
-    Pack patch; patch.patch=true;
+    Pack patch; patch.patch=true; patch.baseHash=baseHash;
     QDirIterator it(directory,QDir::Files,QDirIterator::Subdirectories);
     while(it.hasNext()) {
         QString path=it.next(); QFile f(path); if(!f.open(QIODevice::ReadOnly)) return fail("Cannot read: "+path);
         QString rel=normalized(QDir(directory).relativeFilePath(path)); QByteArray data=f.readAll(); QByteArray h=digest(data);
         if(old.value(rel)!=h) { Item x; x.path=rel; x.size=data.size(); x.hash=h; x.data=std::move(data); patch.items.push_back(std::move(x)); }
     }
-    return writePack(patchOutput,patch,key)?ok():fail("Failed to write patch.");
+    return writePack(patchOutput,patch,key,compressionLevel)?ok():fail("Failed to write patch.");
 }
 Result applyPatch(const QString& basePack,const QString& patchPack,const QString& outputPack,const Key& key) {
     Pack base,patch; QString error;
     if(!readPack(basePack,key,base,&error)) return fail(error);
     if(!readPack(patchPack,key,patch,&error)) return fail(error);
     if(!patch.patch) return fail("Input package is not a patch.");
+    QFile baseFile(basePack); if(!baseFile.open(QIODevice::ReadOnly)) return fail("Cannot verify base package.");
+    if(digest(baseFile.readAll())!=patch.baseHash) return fail("Patch does not match this exact base package.");
     QMap<QString,Item> merged; for(auto& x:base.items) merged.insert(x.path,x);
     for(auto& x:patch.items) merged.insert(x.path,x);
     Pack result; result.items=merged.values();
