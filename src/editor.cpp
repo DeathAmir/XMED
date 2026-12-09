@@ -54,19 +54,16 @@ class Editor final : public QMainWindow {
     }
     void addAssets() {
         if(current.isEmpty()) { openPack(); if(current.isEmpty()) return; }
-        QStringList files=QFileDialog::getOpenFileNames(this,"Select assets to add"); if(files.isEmpty()) return;
-        QString dir=QFileDialog::getExistingDirectory(this,"Select folder containing relative asset paths");
-        if(dir.isEmpty()) dir=QFileInfo(files.first()).absolutePath();
-        QString temp=QDir::temp().filePath("xmed-rebuild.xedp");
-        QString extractDir=QDir::temp().filePath("xmed-assets"); QDir(extractDir).removeRecursively(); QDir().mkpath(extractDir);
-        auto r=XEDP::extract(current,extractDir,XEDP::keyFromHex(key)); if(!r) {message(r);return;}
-        for(const auto& src:files) {
-            QString dst=QDir(extractDir).filePath(QDir(dir).relativeFilePath(src));
-            QDir().mkpath(QFileInfo(dst).absolutePath()); QFile::remove(dst); QFile::copy(src,dst);
-        }
-        QDirIterator it(extractDir,QDir::Files,QDirIterator::Subdirectories); QStringList all; while(it.hasNext()) all<<it.next();
-        r=XEDP::create(temp,all,XEDP::keyFromHex(key)); if(!r) {message(r);return;}
-        QFile::remove(current); QFile::rename(temp,current); refresh(); statusBar()->showMessage("Assets added and package rebuilt.",5000);
+        QString dir=QFileDialog::getExistingDirectory(this,"Choose folder with new or updated assets");
+        if(dir.isEmpty()) return;
+        QString patch=QDir::temp().filePath("xmed-editor-update.xedp");
+        auto r=XEDP::createPatch(current,dir,patch,XEDP::keyFromHex(key));
+        if(!r) { message(r); return; }
+        r=XEDP::applyPatch(current,patch,current,XEDP::keyFromHex(key));
+        QFile::remove(patch);
+        if(!r) { message(r); return; }
+        refresh();
+        statusBar()->showMessage("Only new and changed asset blocks were applied.",5000);
     }
     void extractPack() {
         if(current.isEmpty()) return;
