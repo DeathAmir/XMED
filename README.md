@@ -48,7 +48,7 @@ For runtime-selected paths or keys, use `XEDP::load(packPath, assetPath, XEDP::k
 4. Distribute only the patch package.
 5. Apply it against the exact base package using the same package key.
 
-The patch stores changed/new assets only. The applier verifies AES-GCM authentication and SHA-256 integrity, then writes a merged package to a temporary output before replacing the installed package. The current format does not yet support deletions or byte-level binary deltas inside a compressed asset; it patches at asset granularity.
+The patch stores changed/new assets only and carries a SHA-256 fingerprint of the exact base package. The applier rejects a mismatched base, verifies AES-GCM authentication and SHA-256 integrity, then atomically writes a merged package. Unchanged encrypted payload blocks are copied byte-for-byte; they are not recompressed or re-encrypted. The current format does not yet support deletions or byte-level binary deltas inside a compressed asset; it patches at asset granularity.
 
 ## Format
 
