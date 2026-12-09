@@ -34,4 +34,4 @@ inline QByteArray LoadXEDP(const QString& assetPath, const QString& packPath, co
     return XEDP::load(packPath, assetPath, XEDP::keyFromHex(keyHex), error);
 }
 
-#define LoadXEDP(asset, pack) XEDP::load(QStringLiteral(asset), QStringLiteral(#pack), XEDP::keyFromHex(QStringLiteral(XEDP_KEY_##pack)))
+#define LoadXEDP(asset, pack) XEDP::load(QStringLiteral(asset), QStringLiteral(#pack ".xedp"), XEDP::keyFromHex(QStringLiteral(XEDP_KEY_##pack)))
