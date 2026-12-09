@@ -10,6 +10,11 @@
 #include <QStatusBar>
 #include <QLabel>
 #include <QDir>
+#include <QFile>
+#include <QDirIterator>
+#include <QLineEdit>
+#include <QAbstractItemView>
+#include <QAction>
 #include <QFileInfo>
 
 class Editor final : public QMainWindow {
@@ -78,9 +83,7 @@ class Editor final : public QMainWindow {
     void apply() {
         QString patch=QFileDialog::getOpenFileName(this,"Choose patch",{}, "XEDP Patch (*.xedp)");
         if(patch.isEmpty()||current.isEmpty()) return;
-        QString temp=current+".patched";
-        auto r=XEDP::applyPatch(current,patch,temp,XEDP::keyFromHex(key)); if(!r){message(r);return;}
-        if(!QFile::remove(current)||!QFile::rename(temp,current)) { QMessageBox::critical(this,"XMED","Patch created, but replacing the original package failed. Output: "+temp); return; }
+        auto r=XEDP::applyPatch(current,patch,current,XEDP::keyFromHex(key)); if(!r){message(r);return;}
         refresh();
     }
 public:
