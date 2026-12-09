@@ -7,6 +7,7 @@
 #include <QDataStream>
 #include <QCryptographicHash>
 #include <QSet>
+#include <limits>
 #include <openssl/evp.h>
 #include <openssl/rand.h>
 #include <zstd.h>
