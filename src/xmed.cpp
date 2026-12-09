@@ -18,6 +18,7 @@ struct Item { QString path; quint64 size=0; QByteArray hash, nonce, tag, data, e
 struct Pack { bool patch=false; QByteArray baseHash; QList<Item> items; };
 constexpr quint32 Version=2;
 QByteArray digest(const QByteArray& b) { return QCryptographicHash::hash(b,QCryptographicHash::Sha256); }
+QString normalized(const QString& p);
 bool validKey(const QByteArray& k) { return k.size()==32; }
 bool crypt(bool encrypt,const QByteArray& input,const QByteArray& key,QByteArray& output,QByteArray& nonce,QByteArray& tag) {
     if(!validKey(key)) return false;
